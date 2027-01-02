@@ -1,0 +1,48 @@
+name: mirror-release
+
+on:
+  schedule:
+    - cron: "12 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Reset main to latest shaunsauve/minion release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=$(gh api repos/shaunsauve/minion/releases/latest --jq .tag_name)
+          echo "latest_release=$TAG"
+          mkdir -p /tmp/keep
+          cp .github/workflows/mirror-release.yml /tmp/keep/mirror-release.yml
+          git fetch https://github.com/shaunsauve/minion.git "refs/tags/${TAG}:refs/tags/${TAG}"
+          git switch --detach "$TAG"
+          mkdir -p .github/workflows
+          find .github/workflows -type f ! -name 'mirror-release.yml' -delete
+          cp /tmp/keep/mirror-release.yml .github/workflows/mirror-release.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A .github/workflows
+          git commit -m "Keep release-mirror workflow (org-only; not in ${TAG})" || true
+          git push --force origin HEAD:main
+          git push origin "refs/tags/${TAG}" || true
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already on this repo"
+          else
+            mkdir -p /tmp/rel
+            gh release download "$TAG" --repo shaunsauve/minion --dir /tmp/rel
+            gh release view "$TAG" --repo shaunsauve/minion --json name,body \
+              --jq .name > /tmp/reltitle
+            gh release view "$TAG" --repo shaunsauve/minion --json body \
+              --jq .body > /tmp/relnotes.md
+            gh release create "$TAG" --title "$(cat /tmp/reltitle)" --notes-file /tmp/relnotes.md /tmp/rel/*
+          fi
